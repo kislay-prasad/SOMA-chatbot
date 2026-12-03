@@ -1,40 +1,57 @@
+"""Read-only search against a locally downloaded ClinVar SQLite snapshot.
+
+Configure the database location with SOMA_CLINVAR_DB. If unset, the tool
+looks for data/clinvar_snapshot.sqlite beside this file.
+"""
+import json
+import os
 import sqlite3
 import sys
-import json
+from pathlib import Path
 
-DB_PATH = (
-    r"C:\Users\kisla\GEPER_data\clinvar_snapshots"
-    r"\clinvar_vcv_2026-11__c6a93c0adca23d1c"
-    r"\clinvar_snapshot.sqlite"
-)
+DEFAULT_DB_PATH = Path(__file__).resolve().parent / "data" / "clinvar_snapshot.sqlite"
+
+
+def get_db_path():
+    configured = os.environ.get("SOMA_CLINVAR_DB", "").strip()
+    return Path(configured).expanduser() if configured else DEFAULT_DB_PATH
 
 
 def get_connection():
-    conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
+    db_path = get_db_path()
+    if not db_path.is_file():
+        raise FileNotFoundError(
+            "Local ClinVar SQLite snapshot not found. Set SOMA_CLINVAR_DB "
+            "to the full path of clinvar_snapshot.sqlite, or place the file at "
+            f"'{DEFAULT_DB_PATH}'. The database is not included in this repository."
+        )
+    conn = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     return conn
 
 
 def format_variation(conn, variation):
     vid = variation["variation_id"]
-    genes = conn.execute("""
-        SELECT DISTINCT symbol, full_name FROM gene
-        WHERE variation_id = ? LIMIT 10
-    """, (vid,)).fetchall()
-    classifications = conn.execute("""
-        SELECT description, review_status, date_last_evaluated
-        FROM classification WHERE variation_id = ? LIMIT 3
-    """, (vid,)).fetchall()
-    hgvs = conn.execute("""
-        SELECT type, assembly, nuc_expression, prot_expression
-        FROM hgvs WHERE variation_id = ? LIMIT 20
-    """, (vid,)).fetchall()
+    genes = conn.execute(
+        "SELECT DISTINCT symbol, full_name FROM gene WHERE variation_id = ? LIMIT 10",
+        (vid,),
+    ).fetchall()
+    classifications = conn.execute(
+        "SELECT description, review_status, date_last_evaluated "
+        "FROM classification WHERE variation_id = ? LIMIT 3",
+        (vid,),
+    ).fetchall()
+    hgvs = conn.execute(
+        "SELECT type, assembly, nuc_expression, prot_expression "
+        "FROM hgvs WHERE variation_id = ? LIMIT 20",
+        (vid,),
+    ).fetchall()
     return {
         "accession": variation["accession"],
         "variation_name": variation["variation_name"],
         "genes": [dict(row) for row in genes],
         "classifications": [dict(row) for row in classifications],
-        "hgvs": [dict(row) for row in hgvs]
+        "hgvs": [dict(row) for row in hgvs],
     }
 
 
@@ -43,40 +60,46 @@ def search_local_clinvar(query, limit=10):
     try:
         query = query.strip()
         if query.upper().startswith("VCV"):
-            variations = conn.execute("""
-                SELECT variation_id, accession, variation_name FROM variation
-                WHERE accession = ? LIMIT ?
-            """, (query.upper(), limit)).fetchall()
+            variations = conn.execute(
+                "SELECT variation_id, accession, variation_name FROM variation "
+                "WHERE accession = ? LIMIT ?",
+                (query.upper(), limit),
+            ).fetchall()
         else:
-            variations = conn.execute("""
-                SELECT DISTINCT v.variation_id, v.accession, v.variation_name
-                FROM gene g JOIN variation v ON v.variation_id = g.variation_id
-                WHERE UPPER(g.symbol) = UPPER(?)
-                ORDER BY v.accession LIMIT ?
-            """, (query, limit)).fetchall()
+            variations = conn.execute(
+                "SELECT DISTINCT v.variation_id, v.accession, v.variation_name "
+                "FROM gene g JOIN variation v ON v.variation_id = g.variation_id "
+                "WHERE UPPER(g.symbol) = UPPER(?) ORDER BY v.accession LIMIT ?",
+                (query, limit),
+            ).fetchall()
         results = [format_variation(conn, variation) for variation in variations]
-        return {"source": "Local ClinVar SQLite snapshot", "query": query,
-                "result_count": len(results), "results": results}
+        return {
+            "source": "Local ClinVar SQLite snapshot",
+            "query": query,
+            "result_count": len(results),
+            "results": results,
+        }
     finally:
         conn.close()
 
 
 def search_local_clinvar_variant(gene, hgvs, protein_change=None, limit=10):
-    """Search for a specific variant using gene and coding HGVS.
-    Optionally require a matching protein change. Does not return unrelated variants from the same gene.
-    """
+    """Find variants matching gene and coding HGVS, optionally protein HGVS."""
+    gene = (gene or "").strip().upper()
+    hgvs = (hgvs or "").strip()
+    if not gene or not hgvs:
+        return {"error": "Gene and coding HGVS are required.", "result_count": 0, "results": []}
+
     conn = get_connection()
     try:
-        gene = gene.strip().upper()
-        hgvs = hgvs.strip()
-        if not gene or not hgvs:
-            return {"error": "Gene and coding HGVS are required.", "result_count": 0, "results": []}
         sql = """
             SELECT DISTINCT v.variation_id, v.accession, v.variation_name
-            FROM variation v JOIN gene g ON g.variation_id = v.variation_id
+            FROM variation v
+            JOIN gene g ON g.variation_id = v.variation_id
             WHERE UPPER(g.symbol) = ?
               AND EXISTS (
-                  SELECT 1 FROM hgvs h WHERE h.variation_id = v.variation_id
+                  SELECT 1 FROM hgvs h
+                  WHERE h.variation_id = v.variation_id
                     AND h.type = 'coding' AND h.nuc_expression LIKE ?
               )
         """
@@ -84,7 +107,8 @@ def search_local_clinvar_variant(gene, hgvs, protein_change=None, limit=10):
         if protein_change:
             sql += """
               AND EXISTS (
-                  SELECT 1 FROM hgvs h WHERE h.variation_id = v.variation_id
+                  SELECT 1 FROM hgvs h
+                  WHERE h.variation_id = v.variation_id
                     AND h.type = 'coding' AND h.prot_expression LIKE ?
               )
             """
@@ -94,25 +118,39 @@ def search_local_clinvar_variant(gene, hgvs, protein_change=None, limit=10):
         variations = conn.execute(sql, params).fetchall()
         results = [format_variation(conn, variation) for variation in variations]
         return {
-            "source": "Local ClinVar SQLite snapshot", "search_type": "exact_variant",
+            "source": "Local ClinVar SQLite snapshot",
+            "search_type": "exact_variant",
             "query": {"gene": gene, "hgvs": hgvs, "protein_change": protein_change},
-            "result_count": len(results), "results": results
+            "result_count": len(results),
+            "results": results,
         }
     finally:
         conn.close()
 
 
-if __name__ == "__main__":
+def main():
     if len(sys.argv) < 2:
-        print("Usage:\npython local_clinvar_tool.py <VCV accession or gene>\npython local_clinvar_tool.py variant <gene> <HGVS> [protein]")
-        sys.exit(1)
-    if sys.argv[1].lower() == "variant":
-        if len(sys.argv) < 4:
-            print("Provide gene and coding HGVS.")
-            sys.exit(1)
-        gene, hgvs = sys.argv[2], sys.argv[3]
-        protein = sys.argv[4] if len(sys.argv) > 4 else None
-        result = search_local_clinvar_variant(gene, hgvs, protein)
-    else:
-        result = search_local_clinvar(" ".join(sys.argv[1:]))
-    print(json.dumps(result, indent=2))
+        print(
+            "Usage:\\n"
+            "  python local_clinvar_tool.py <VCV accession or gene>\\n"
+            "  python local_clinvar_tool.py variant <gene> <HGVS> [protein]"
+        )
+        return 1
+    try:
+        if sys.argv[1].lower() == "variant":
+            if len(sys.argv) < 4:
+                print("Provide gene and coding HGVS.")
+                return 1
+            protein = sys.argv[4] if len(sys.argv) > 4 else None
+            result = search_local_clinvar_variant(sys.argv[2], sys.argv[3], protein)
+        else:
+            result = search_local_clinvar(" ".join(sys.argv[1:]))
+        print(json.dumps(result, indent=2))
+        return 0
+    except (OSError, sqlite3.Error) as error:
+        print(json.dumps({"source": "Local ClinVar SQLite snapshot", "error": str(error)}, indent=2))
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
