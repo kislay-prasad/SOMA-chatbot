@@ -1,0 +1,48 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+openwebui-env/
+
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# Local model and cache data
+.soma_github_cache/
+ollama/
+models/
+
+# Local patient / clinical data
+patient_data.json
+multi_patient_data.json
+data/
+*.sqlite
+*.sqlite3
+*.db
+*.vcf
+*.vcf.gz
+*.bam
+*.bai
+*.fastq
+*.fastq.gz
+*.fq
+*.fq.gz
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
