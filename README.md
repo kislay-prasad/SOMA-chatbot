@@ -1,39 +1,59 @@
 # SOMA-1
 
-SOMA-1 is a locally run AI assistant prototype built around Ollama. It combines a Python orchestration layer with local patient-data helpers, ClinVar lookup utilities, variant validation, and a read-only GitHub repository inspector for the GEPER codebase.
+SOMA-1 is a locally run AI assistant prototype built around Ollama. The Python agent orchestrates conversation and tools; Ollama supplies the language model.
 
-## Current status
+## What a teammate gets from GitHub
 
-This initial bootstrap includes the SOMA agent and GitHub inspector. Supporting ClinVar/validation modules and local data files must be added separately after review; they were not available in the current upload workspace.
+Cloning this repository downloads the **Python source code and setup files**, not the GPT-OSS model weights. The Windows setup script downloads the model separately through Ollama and creates the local alias `soma-1:latest`.
 
-## Architecture
+The model is approximately 13 GB to download. Each teammate needs enough disk space and suitable hardware to run it.
 
-- `soma_agent.py` — conversational agent, tool routing, patient/variant helper integration, and repository-grounded question handling.
-- `github_inspector_v2.py` — read-only GitHub API access for `kislay-prasad/GEPER`, with a local 24-hour disk cache.
-- Ollama serves the local model at `http://localhost:11434/api/chat`.
-- The configured model alias is `soma-1:latest`.
+## Quick start (Windows)
 
-## Requirements
+1. Install Git and Python 3.10+.
+2. Install Ollama for Windows from https://ollama.com/download.
+3. Open PowerShell and run:
 
-- Python 3.10+
-- Ollama installed and running
-- A local Ollama model available as `soma-1:latest`
-- Python dependencies in `requirements.txt`
-- Supporting modules referenced by `soma_agent.py`: `clinvar_tool.py`, `local_clinvar_tool.py`, and `variant_validator.py`
+   ```powershell
+   git clone https://github.com/kislay-prasad/SOMA-chatbot.git
+   cd SOMA-chatbot
+   .\setup.ps1
+   ```
 
-## Setup
+4. If setup reports all required support modules are present, start SOMA:
 
-1. Install Ollama and ensure its local API is available at `http://localhost:11434`.
-2. Pull or create the `soma-1:latest` model alias.
-3. Create and activate a Python virtual environment.
-4. Install dependencies: `python -m pip install -r requirements.txt`.
-5. Place the three supporting Python modules listed above next to `soma_agent.py`.
-6. If using patient-data tools, add your own local `patient_data.json` and `multi_patient_data.json` files. These are intentionally not included.
-7. Run with `python .\soma_agent.py`.
+   ```powershell
+   .\.venv\Scripts\python.exe .\soma_agent.py
+   ```
 
-## GitHub access
+The setup script checks Ollama, downloads `gpt-oss:20b` if needed, creates the `soma-1:latest` Ollama alias, and prepares a Python virtual environment.
 
-The inspector reads the public `kislay-prasad/GEPER` repository. It does not write to GEPER. An optional fine-grained GitHub token can be supplied through the `GITHUB_TOKEN` environment variable to increase API rate limits. Never commit tokens.
+If PowerShell blocks local scripts, run this once in that PowerShell window, then retry setup:
+
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+```
+
+## Current repository contents and limitations
+
+- `soma_agent.py` — SOMA agent/orchestration code.
+- `github_inspector_v2.py` — read-only GitHub API inspector for `kislay-prasad/GEPER`.
+- `setup.ps1` — Windows setup script.
+- `requirements.txt` — Python dependencies currently listed.
+- `.gitignore` — excludes local environments, secrets, patient files, and large genomic/database files.
+
+**Important:** The current agent imports three support modules that are not yet in this repository: `clinvar_tool.py`, `local_clinvar_tool.py`, and `variant_validator.py`. It also expects optional local patient-data JSON files for patient-specific tools. The setup script will report missing support modules; until they are added, a full SOMA launch will not work. Do not substitute real patient records into a public repository.
+
+## Model details
+
+- Base model: `gpt-oss:20b`
+- Local SOMA alias: `soma-1:latest`
+- The alias is created locally from the base model. It is not a separately trained or fine-tuned model.
+- Model weights are downloaded by Ollama, not stored in this Git repository.
+
+## GitHub repository inspection
+
+The inspector reads the public `kislay-prasad/GEPER` repository. It does not write to GEPER. An optional GitHub token can be supplied through the `GITHUB_TOKEN` environment variable to increase API rate limits. Never commit tokens.
 
 ## Safety and privacy
 
@@ -41,7 +61,3 @@ The inspector reads the public `kislay-prasad/GEPER` repository. It does not wri
 - Its output is not a substitute for qualified clinical review.
 - Never commit real patient records, identifiable health information, database snapshots, API tokens, passwords, virtual environments, or local cache contents.
 - This repository is public. Publish only code and documentation you are comfortable making public.
-
-## Repository status
-
-Initial bootstrap. Supporting modules, tests, and expanded setup documentation remain to be added after review.
