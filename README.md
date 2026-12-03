@@ -42,7 +42,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 - `requirements.txt` — Python dependencies currently listed.
 - `.gitignore` — excludes local environments, secrets, patient files, and large genomic/database files.
 
-**Important:** The current agent imports three support modules that are not yet in this repository: `clinvar_tool.py`, `local_clinvar_tool.py`, and `variant_validator.py`. It also expects optional local patient-data JSON files for patient-specific tools. The setup script will report missing support modules; until they are added, a full SOMA launch will not work. Do not substitute real patient records into a public repository.
+**Local ClinVar database required for local lookups:** `local_clinvar_tool.py` is included, but the large SQLite snapshot is intentionally not stored in this public repository. Set the `SOMA_CLINVAR_DB` environment variable to the full path of your local `clinvar_snapshot.sqlite`. If unset, SOMA looks for `data\\clinvar_snapshot.sqlite` inside the repository. For example, in PowerShell:\n\n   ```powershell\n   $env:SOMA_CLINVAR_DB = "C:\\path\\to\\clinvar_snapshot.sqlite"\n   ```\n\n   The NCBI online ClinVar tool uses the `requests` dependency. The agent also expects optional local patient-data JSON files for patient-specific tools. Do not put real patient records or the database snapshot in this public repository.
 
 ## Model details
 
