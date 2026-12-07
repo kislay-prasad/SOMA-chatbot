@@ -24,6 +24,7 @@ Design rules:
 """
 
 import hashlib
+import os
 import re
 import sqlite3
 import sys
@@ -47,6 +48,30 @@ MAX_RECALL_BLOCK_CHARS = 5000
 CORE_CATEGORIES = ("identity", "project", "preference", "profile")
 
 PATIENT_ID_RE = re.compile(r"\bGEPER\d+\b", re.IGNORECASE)
+
+# Anything that looks like a patient/clinical identifier is never stored verbatim
+# and never promoted to long-term memory. Deliberately identifier-based rather than
+# keyword-based ("patient", "variant" appear in ordinary project talk).
+_SENSITIVE_RE = re.compile(
+    r"\bGEPER\d+\b"                                   # GEPER patient ids
+    r"|\b(?:NM|NP|NC|NG|XM)_\d{4,}"                     # RefSeq accessions
+    r"|\bENS[TGP]\d{6,}"                                # Ensembl ids
+    r"|\b[cgmn]\.\s?[-*]?\d+"                          # HGVS c./g./m./n.
+    r"|\bp\.\(?[A-Z][a-z]{2}\d+"                       # HGVS protein p.Arg1699Gln
+    r"|\brs\d{4,}\b"                                   # dbSNP ids
+    r"|\b(?:MRN|DOB|SSN)\b|date of birth"               # direct identifiers
+    r"|[\w.+-]+@[\w-]+\.[\w.-]+"                       # e-mail addresses
+    r"|(?:\d[\s().-]?){9,}",                            # phone / long numeric ids (9+ digits)
+    re.IGNORECASE,
+)
+SENSITIVE_PLACEHOLDER = (
+    "[Message withheld from persistent memory: it appeared to contain "
+    "patient or clinical identifiers.]"
+)
+
+
+def is_sensitive(text):
+    return bool(text and _SENSITIVE_RE.search(text))
 
 # ------------------------------------------------------------------
 # Schema + migrations (PRAGMA user_version tracks the applied version)
@@ -146,7 +171,7 @@ def extract_facts(text):
     if stripped.endswith("?"):
         return []
     # Never auto-promote anything tied to a patient record to permanent memory.
-    if PATIENT_ID_RE.search(stripped):
+    if is_sensitive(stripped):
         return []
 
     facts = []
@@ -185,9 +210,13 @@ def extract_facts(text):
                 "value": sentence,
             })
 
-    # De-duplicate by (category, key)
+    # De-duplicate by (category, key); keep values single-line and bounded so a
+    # stored fact cannot inject extra lines into the prompt.
     seen, unique = set(), []
     for fact in facts:
+        fact["value"] = re.sub(r"\s+", " ", fact["value"]).strip()[:500]
+        if not fact["value"]:
+            continue
         marker = (fact["category"], fact["key"])
         if marker not in seen:
             seen.add(marker)
@@ -227,9 +256,20 @@ def is_recall_question(question):
     return bool(_RECALL_RE.search(question or ""))
 
 
+def _stem(word):
+    for suffix in ("ing", "ed", "es", "s"):
+        if word.endswith(suffix) and len(word) - len(suffix) >= 3:
+            word = word[: -len(suffix)]
+            break
+    if word.endswith("e") and len(word) > 3:
+        word = word[:-1]
+    return word
+
+
 def keywords(text):
+    """Lower-cased stems (so 'select' matches 'selected', 'models' matches 'model')."""
     words = re.findall(r"[A-Za-z0-9][A-Za-z0-9_\-]{2,}", (text or "").lower())
-    return [w for w in dict.fromkeys(words) if w not in _STOPWORDS]
+    return [w for w in dict.fromkeys(_stem(w) for w in words if w not in _STOPWORDS)]
 
 
 def time_window(question, now=None):
@@ -262,12 +302,22 @@ class SomaMemory:
 
     # ---- connection / migrations ----
     def _open(self):
+        conn = None
         try:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            conn = None
             conn = self._connect(str(self.db_path))
             self._migrate(conn)
+            try:  # conversation text may be sensitive: owner-only where the OS supports it
+                os.chmod(self.db_path, 0o600)
+            except OSError:
+                pass
             return conn
         except (sqlite3.Error, OSError) as error:
+            try:
+                conn.close()
+            except Exception:
+                pass
             _warn(
                 f"Could not open memory database at {self.db_path}: {error}. "
                 "Continuing with NON-PERSISTENT in-memory storage; nothing will "
@@ -295,8 +345,25 @@ class SomaMemory:
             raise sqlite3.DatabaseError(
                 f"Database schema v{version} is newer than this SOMA (v{len(MIGRATIONS)})."
             )
-        for index in range(version, len(MIGRATIONS)):
-            conn.executescript("BEGIN;\n" + MIGRATIONS[index] + f"\nPRAGMA user_version = {index + 1};\nCOMMIT;")
+        if version == len(MIGRATIONS):
+            return
+        # Take the write lock first and re-read the version under it, so two SOMA
+        # processes starting together cannot both run the same migration.
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            for index in range(version, len(MIGRATIONS)):
+                for statement in MIGRATIONS[index].split(";"):
+                    if statement.strip():
+                        conn.execute(statement)
+                conn.execute(f"PRAGMA user_version = {index + 1}")
+            conn.execute("COMMIT")
+        except BaseException:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
 
     def schema_version(self):
         return self._conn.execute("PRAGMA user_version").fetchone()[0]
@@ -317,20 +384,35 @@ class SomaMemory:
                 _warn(f"Database error ignored: {error}")
                 return default
 
+    def _write(self, fn, default):
+        """Run fn(conn) in one BEGIN IMMEDIATE transaction (no read-then-write lock upgrade)."""
+        def op(c):
+            c.execute("BEGIN IMMEDIATE")
+            try:
+                result = fn(c)
+                c.execute("COMMIT")
+                return result
+            except BaseException:
+                try:
+                    c.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+                raise
+        return self._run(op, default)
+
     # ---- conversations ----
     def new_conversation(self, title=""):
         conv_id = uuid.uuid4().hex
         now = _now()
 
         def op(c):
-            with c:
-                c.execute(
-                    "INSERT INTO conversations (id, title, created_at, updated_at) VALUES (?,?,?,?)",
-                    (conv_id, title, now, now),
-                )
+            c.execute(
+                "INSERT INTO conversations (id, title, created_at, updated_at) VALUES (?,?,?,?)",
+                (conv_id, title, now, now),
+            )
             return conv_id
 
-        return self._run(op, conv_id)
+        return self._write(op, conv_id)
 
     def latest_conversation(self):
         def op(c):
@@ -352,7 +434,7 @@ class SomaMemory:
     def resolve_conversation(self, id_or_prefix):
         """Accept a full id or a unique prefix. Returns id or None."""
         prefix = (id_or_prefix or "").strip().lower()
-        if not prefix:
+        if not prefix or not re.fullmatch(r"[0-9a-f]+", prefix):
             return None
 
         def op(c):
@@ -360,64 +442,90 @@ class SomaMemory:
             return rows[0]["id"] if len(rows) == 1 else None
         return self._run(op, None)
 
-    def conversation_messages(self, conv_id):
+    def conversation_messages(self, conv_id, after_id=0, before_id=None):
         def op(c):
-            return [dict(r) for r in c.execute(
-                "SELECT id, role, content, created_at FROM messages WHERE conversation_id = ? ORDER BY id",
-                (conv_id,),
-            )]
+            sql = "SELECT id, role, content, created_at FROM messages WHERE conversation_id = ? AND id > ?"
+            params = [conv_id, after_id]
+            if before_id is not None:
+                sql += " AND id < ?"
+                params.append(before_id)
+            return [dict(r) for r in c.execute(sql + " ORDER BY id", params)]
         return self._run(op, [])
 
     # ---- messages ----
-    def add_message(self, conv_id, role, content):
-        """Persist a message; returns its id (or None). Extracts durable facts from user messages."""
+    def add_message(self, conv_id, role, content, sensitive=False):
+        """
+        Persist a message; returns its id (or None). Extracts durable facts from
+        user messages. Content that looks like patient/clinical identifiers (or that
+        the caller flags as sensitive) is stored only as a placeholder and is never
+        promoted to long-term memory.
+        """
         if role not in ("user", "assistant") or not (content or "").strip():
             return None
+        withheld = sensitive or is_sensitive(content)
+        stored = SENSITIVE_PLACEHOLDER if withheld else content
         now = _now()
 
         def op(c):
-            with c:
-                cur = c.execute(
-                    "INSERT INTO messages (conversation_id, role, content, created_at) VALUES (?,?,?,?)",
-                    (conv_id, role, content, now),
+            cur = c.execute(
+                "INSERT INTO messages (conversation_id, role, content, created_at) VALUES (?,?,?,?)",
+                (conv_id, role, stored, now),
+            )
+            c.execute("UPDATE conversations SET updated_at = ? WHERE id = ?", (now, conv_id))
+            if role == "user":
+                c.execute(
+                    "UPDATE conversations SET title = ? WHERE id = ? AND title = ''",
+                    ("(withheld)" if withheld else re.sub(r"\s+", " ", content.strip())[:60], conv_id),
                 )
-                msg_id = cur.lastrowid
-                c.execute("UPDATE conversations SET updated_at = ? WHERE id = ?", (now, conv_id))
-                if role == "user":
-                    c.execute(
-                        "UPDATE conversations SET title = ? WHERE id = ? AND title = ''",
-                        (re.sub(r"\s+", " ", content.strip())[:60], conv_id),
-                    )
-            return msg_id
+            return cur.lastrowid
 
-        msg_id = self._run(op, None)
-        if msg_id and role == "user":
+        msg_id = self._write(op, None)
+        if msg_id and role == "user" and not withheld:
             for fact in extract_facts(content):
                 self.upsert_memory(fact["category"], fact["key"], fact["value"], conv_id, msg_id)
         return msg_id
+
+    def redact_message(self, msg_id):
+        """Replace an already-stored message with the placeholder (e.g. after a patient-data tool ran)."""
+        if not msg_id:
+            return False
+
+        def op(c):
+            c.execute("UPDATE messages SET content=? WHERE id=?", (SENSITIVE_PLACEHOLDER, msg_id))
+            return True
+        return self._write(op, False)
+
+    def discard_message(self, msg_id):
+        """Remove a message whose turn failed, so no orphan user message is replayed later."""
+        if not msg_id:
+            return False
+
+        def op(c):
+            c.execute("DELETE FROM messages WHERE id=?", (msg_id,))
+            return True
+        return self._write(op, False)
 
     # ---- long-term memory ----
     def upsert_memory(self, category, key, value, conv_id=None, msg_id=None):
         now = _now()
 
         def op(c):
-            with c:
-                row = c.execute(
-                    "SELECT id, value FROM memories WHERE status='active' AND category=? AND key=?",
-                    (category, key),
-                ).fetchone()
-                if row and row["value"] == value:
-                    c.execute("UPDATE memories SET updated_at=? WHERE id=?", (now, row["id"]))
-                    return row["id"]
-                if row:  # a correction: keep the old value as 'superseded' for audit
-                    c.execute("UPDATE memories SET status='superseded', updated_at=? WHERE id=?", (now, row["id"]))
-                cur = c.execute(
-                    "INSERT INTO memories (category,key,value,source_conversation_id,source_message_id,created_at,updated_at) "
-                    "VALUES (?,?,?,?,?,?,?)",
-                    (category, key, value, conv_id, msg_id, now, now),
-                )
-                return cur.lastrowid
-        return self._run(op, None)
+            row = c.execute(
+                "SELECT id, value FROM memories WHERE status='active' AND category=? AND key=?",
+                (category, key),
+            ).fetchone()
+            if row and row["value"] == value:
+                c.execute("UPDATE memories SET updated_at=? WHERE id=?", (now, row["id"]))
+                return row["id"]
+            if row:  # a correction: keep the old value as 'superseded' for audit
+                c.execute("UPDATE memories SET status='superseded', updated_at=? WHERE id=?", (now, row["id"]))
+            cur = c.execute(
+                "INSERT INTO memories (category,key,value,source_conversation_id,source_message_id,created_at,updated_at) "
+                "VALUES (?,?,?,?,?,?,?)",
+                (category, key, value, conv_id, msg_id, now, now),
+            )
+            return cur.lastrowid
+        return self._write(op, None)
 
     def list_memories(self, include_inactive=False):
         def op(c):
@@ -430,40 +538,45 @@ class SomaMemory:
 
     def forget_memory(self, memory_id):
         def op(c):
-            with c:
-                cur = c.execute(
-                    "UPDATE memories SET status='deleted', updated_at=? WHERE id=? AND status='active'",
-                    (_now(), memory_id),
-                )
+            cur = c.execute(
+                "UPDATE memories SET status='deleted', updated_at=? WHERE id=? AND status='active'",
+                (_now(), memory_id),
+            )
             return cur.rowcount > 0
-        return self._run(op, False)
+        return self._write(op, False)
 
-    def relevant_memories(self, question, limit=12):
-        """Core facts always, plus keyword-matched facts (decisions, notes...)."""
-        active = self.list_memories()
-        core = [m for m in active if m["category"] in CORE_CATEGORIES]
+    def relevant_memories(self, question):
+        """
+        Always: identity + project facts, the newest few preferences/profile facts and
+        the newest decisions (so 'what did we select?' never depends on word overlap).
+        Plus: any other active fact whose words overlap the question.
+        """
+        active = self.list_memories()   # newest first
+        always, ordinary = [], []
+        for m in active:
+            (always if m["category"] in ("identity", "project") else ordinary).append(m)
+        picked = list(always)
+        for category, cap in (("preference", 5), ("profile", 3), ("decision", 6)):
+            picked += [m for m in ordinary if m["category"] == category][:cap]
+        chosen = {m["id"] for m in picked}
+
         words = set(keywords(question))
         scored = []
-        for memory in active:
-            if memory in core:
+        for m in ordinary:
+            if m["id"] in chosen:
                 continue
-            haystack = set(keywords(memory["value"] + " " + memory["key"]))
-            overlap = len(words & haystack)
+            overlap = len(words & set(keywords(m["value"] + " " + m["key"])))
             if overlap:
-                scored.append((overlap, memory["updated_at"], memory))
+                scored.append((overlap, m["updated_at"], m))
         scored.sort(key=lambda t: (t[0], t[1]), reverse=True)
-        picked = core + [m for _, _, m in scored]
-        return picked[:limit]
+        return picked + [m for _, _, m in scored[:6]]
 
     # ---- recall across conversations ----
-    def search_messages(self, question, exclude_conv=None, since=None, until=None, limit=8):
+    def search_messages(self, question, since=None, until=None, limit=8):
         words = keywords(question)
 
         def op(c):
             clauses, params = [], []
-            if exclude_conv:
-                clauses.append("m.conversation_id != ?")
-                params.append(exclude_conv)
             if since:
                 clauses.append("m.created_at >= ?")
                 params.append(since)
@@ -479,7 +592,7 @@ class SomaMemory:
             ).fetchall()
             return [dict(r) for r in rows]
 
-        rows = self._run(op, [])
+        rows = [r for r in self._run(op, []) if r["content"] != SENSITIVE_PLACEHOLDER]
         if words:
             scored = []
             for row in rows:
@@ -500,8 +613,25 @@ class SomaMemory:
             )]
         return self._run(op, [])
 
-    def build_recall_block(self, question, current_conv):
-        """Labelled records for questions like 'what did I tell you earlier?'. '' if not a recall question."""
+    def recent_conversations(self, exclude=None, limit=5):
+        """Most recent conversations with their last few user messages (for vague recall questions)."""
+        out = []
+        for conv in self.list_conversations(limit + 1):
+            if conv["id"] == exclude or len(out) >= limit:
+                continue
+            msgs = [m for m in self.conversation_messages(conv["id"])
+                    if m["role"] == "user" and m["content"] != SENSITIVE_PLACEHOLDER]
+            summary = self._get_summary(conv["id"])[0]
+            if msgs or summary:
+                out.append((conv, summary, msgs[-3:]))
+        return out
+
+    def build_recall_block(self, question, current_conv, folded_through=0):
+        """
+        Labelled records for questions like 'what did I tell you earlier?'; '' if not a
+        recall question. Messages of the current conversation are only included when
+        they were folded out of the verbatim history (id <= folded_through).
+        """
         if not is_recall_question(question):
             return ""
         since, until, label = time_window(question)
@@ -518,16 +648,31 @@ class SomaMemory:
             else:
                 lines.append(f"No stored conversations were found for {label}.")
 
-        hits = self.search_messages(question, exclude_conv=None, since=since, until=until)
-        # Earlier turns of the *current* conversation are already in the history,
-        # so only show those hits that come from other conversations.
-        hits = [h for h in hits if h["conversation_id"] != current_conv]
+        hits = [
+            h for h in self.search_messages(question, since=since, until=until)
+            if h["conversation_id"] != current_conv or h["id"] <= folded_through
+        ]
         if hits:
-            lines.append("Matching messages from other conversations:")
+            lines.append("Matching stored messages:")
             for h in hits:
                 who = "User" if h["role"] == "user" else "SOMA"
+                where = "this conversation, earlier" if h["conversation_id"] == current_conv else (h["title"] or "untitled")
                 snippet = re.sub(r"\s+", " ", h["content"]).strip()[:350]
-                lines.append(f"- [{h['created_at']}] ({h['title'] or 'untitled'}) {who}: {snippet}")
+                lines.append(f"- [{h['created_at']}] ({where}) {who}: {snippet}")
+
+        if not hits and not since:
+            # Vague question ("do you remember the changes we made?"): show what was
+            # recently discussed instead of claiming nothing exists.
+            recent = self.recent_conversations(exclude=current_conv)
+            if recent:
+                lines.append("No specific match; most recent other conversations:")
+                for conv, summary, msgs in recent:
+                    lines.append(f"- [{conv['updated_at']}] \"{conv['title'] or 'untitled'}\" (id {conv['id'][:8]})")
+                    if summary:
+                        lines.append(f"  summary: {summary[:400]}")
+                    for m in msgs:
+                        said = re.sub(r"\s+", " ", m["content"])[:200]
+                        lines.append(f"  user said: {said}")
 
         if not lines:
             return ""
@@ -538,17 +683,15 @@ class SomaMemory:
         """
         Returns (memory_block, history).
           memory_block - text for the system prompt (long-term facts, conversation
-                         summary, recall records).
+                         summary, recall records), each part capped separately.
           history      - [{'role','content'}] verbatim recent messages of THIS
                          conversation, older than `before_message_id`.
         Older messages are folded into the stored summary when the history exceeds
-        MAX_HISTORY_CHARS.
+        MAX_HISTORY_CHARS. Nothing is deleted: folded messages stay in the database
+        and remain reachable through recall.
         """
         summary, folded_through = self._get_summary(conv_id)
-        messages = [
-            m for m in self.conversation_messages(conv_id)
-            if m["id"] > folded_through and (before_message_id is None or m["id"] < before_message_id)
-        ]
+        messages = self.conversation_messages(conv_id, after_id=folded_through, before_id=before_message_id)
 
         def size(m):
             return min(len(m["content"]), MAX_PROMPT_MESSAGE_CHARS)
@@ -570,29 +713,30 @@ class SomaMemory:
                         new_summary = summarizer(summary, to_fold)
                     except Exception as error:  # summariser is best-effort
                         _warn(f"Summariser failed ({error}); using extractive fallback.")
-                if not new_summary or not new_summary.strip():
+                if not new_summary or len(new_summary.strip()) < 10:
                     new_summary = extractive_summary(summary, to_fold)
-                summary = new_summary.strip()[-MAX_SUMMARY_CHARS:]
-                self._set_summary(conv_id, summary, to_fold[-1]["id"])
+                summary = _fit_summary(new_summary)
+                folded_through = to_fold[-1]["id"]
+                self._set_summary(conv_id, summary, folded_through)
                 messages = keep
 
-        history = [
-            {"role": m["role"], "content": _cap(m["content"])}
-            for m in messages
-        ]
+        history = [{"role": m["role"], "content": _cap(m["content"])} for m in messages]
 
         parts = []
         memories = self.relevant_memories(question)
         if memories:
-            parts.append(
+            lines = [
+                f"- {m['key']}: {m['value']}" if m["category"] in ("identity", "project")
+                else f"- [{m['category']}] {m['value']}"
+                for m in memories
+            ]
+            parts.append((
                 "LONG-TERM MEMORY (facts the user established in earlier conversations; "
-                "treat the newest as correct if the user corrects themselves):\n"
-                + "\n".join(f"- [{m['category']}] {m['value']}" if m["category"] not in ("identity", "project")
-                            else f"- {m['key']}: {m['value']}" for m in memories)
-            )
+                "treat the newest as correct if the user corrects themselves):\n" + "\n".join(lines)
+            )[:MAX_MEMORY_BLOCK_CHARS])
         if summary:
-            parts.append("SUMMARY OF EARLIER PART OF THIS CONVERSATION:\n" + summary)
-        recall = self.build_recall_block(question, conv_id)
+            parts.append(("SUMMARY OF EARLIER PART OF THIS CONVERSATION:\n" + summary)[:MAX_SUMMARY_CHARS + 100])
+        recall = self.build_recall_block(question, conv_id, folded_through)
         if recall:
             parts.append(
                 "RECALL RECORDS (retrieved from stored conversations because the user asked "
@@ -601,7 +745,7 @@ class SomaMemory:
             )
         elif is_recall_question(question) and not memories and not history and not summary:
             parts.append("RECALL RECORDS: none found. Tell the user you have no stored record of that.")
-        return "\n\n".join(parts)[:MAX_MEMORY_BLOCK_CHARS + MAX_RECALL_BLOCK_CHARS], history
+        return "\n\n".join(parts), history
 
     def _get_summary(self, conv_id):
         def op(c):
@@ -611,10 +755,21 @@ class SomaMemory:
 
     def _set_summary(self, conv_id, summary, through_id):
         def op(c):
-            with c:
-                c.execute("UPDATE conversations SET summary=?, summarized_through=? WHERE id=?",
-                          (summary, through_id, conv_id))
-        self._run(op, None)
+            c.execute("UPDATE conversations SET summary=?, summarized_through=? WHERE id=?",
+                      (summary, through_id, conv_id))
+        self._write(op, None)
+
+
+def _fit_summary(text):
+    """Bound a summary without silently cutting mid-sentence: drop whole oldest lines first."""
+    text = text.strip()
+    if len(text) <= MAX_SUMMARY_CHARS:
+        return text
+    marker = "[older details omitted; full text remains stored]\n"
+    lines = text.splitlines()
+    while len(lines) > 1 and len(marker) + len("\n".join(lines)) > MAX_SUMMARY_CHARS:
+        lines.pop(0)
+    return (marker + "\n".join(lines))[-MAX_SUMMARY_CHARS:]
 
 
 def _cap(text):
@@ -631,4 +786,4 @@ def extractive_summary(previous, messages):
         limit = 240 if m["role"] == "user" else 140
         text = re.sub(r"\s+", " ", m["content"]).strip()[:limit]
         lines.append(f"- {who}: {text}")
-    return "\n".join(lines)[-MAX_SUMMARY_CHARS:]
+    return _fit_summary("\n".join(lines))

@@ -12,7 +12,7 @@ from local_clinvar_tool import (
     search_local_clinvar_variant
 )
 from variant_validator import validate_variant
-from soma_memory import SomaMemory, PATIENT_ID_RE
+from soma_memory import SomaMemory, is_recall_question
 
 
 # ==========================================
@@ -1306,17 +1306,56 @@ def _summarize_with_ollama(previous_summary, messages):
     return response.json().get("message", {}).get("content", "")
 
 
+# Tools whose results contain patient-level data. If one runs during a turn, neither
+# the question nor the reply of that turn is kept in persistent memory.
+PATIENT_DATA_TOOLS = {
+    "read_patient_data",
+    "read_multi_patient_data",
+    "compare_patient_variant_with_local_clinvar",
+}
+
+_MEMORY_QUESTION_RE = re.compile(
+    r"\b(?:my|our)\s+(?:name|project|preference|preferences|model)\b"
+    r"|\bdo you remember\b|\bwhat did (?:i|we)\b|\bwhat (?:was|were) we\b"
+    r"|\bwhat have (?:i|we)\b|\bi (?:told|asked) you\b",
+    re.IGNORECASE,
+)
+
+
+def _routes_to_github(question):
+    """
+    Existing router, with one guard: a question about the user's own memory must not be
+    captured by the router's loose *follow-up* patterns (e.g. "why is it Kim?") just
+    because evidence from an earlier repository question was reloaded from disk.
+    Explicit repository terms and file paths still route to the GitHub path.
+    """
+    global LAST_GITHUB_EVIDENCE
+    if not is_github_inspection_request(question):
+        return False
+    if is_recall_question(question) or _MEMORY_QUESTION_RE.search(question):
+        saved, LAST_GITHUB_EVIDENCE = LAST_GITHUB_EVIDENCE, None
+        try:
+            return is_github_inspection_request(question)   # explicit terms / paths only
+        finally:
+            LAST_GITHUB_EVIDENCE = saved
+    return True
+
+
 def ask_soma(question):
     conv_id = _ensure_conversation()
     user_msg_id = MEMORY.add_message(conv_id, "user", question)
 
     # Repository questions are routed first and handled in an isolated
     # evidence-only context. They must never fall through to patient memory.
-    if is_github_inspection_request(question):
-        answer = answer_github_question(question)
-        MEMORY.add_message(conv_id, "assistant", answer)
+    # This path never receives memory context (history, long-term facts or recall).
+    if _routes_to_github(question):
+        try:
+            answer = answer_github_question(question)
+        except Exception:
+            MEMORY.discard_message(user_msg_id)
+            raise
+        MEMORY.add_message(conv_id, "assistant", answer or "[no answer]")
         return answer
-
     patient_match = re.search(
         r"\b(GEPER\d+)\b",
         question,
@@ -1337,10 +1376,8 @@ def ask_soma(question):
 
         answer = format_comparison_response(result)
         # Patient-level results are deliberately NOT written to persistent memory.
-        MEMORY.add_message(
-            conv_id, "assistant",
-            "[Patient/ClinVar comparison result shown to the user; not stored in memory.]"
-        )
+        MEMORY.redact_message(user_msg_id)
+        MEMORY.add_message(conv_id, "assistant", answer, sensitive=True)
         return answer
 
     memory_block, history = MEMORY.prepare_context(
@@ -1369,33 +1406,44 @@ def ask_soma(question):
         }
     ]
 
+    used_patient_tool = False
+
     for _ in range(12):
 
-        response = requests.post(
-            OLLAMA_URL,
-            json={
-                "model": MODEL,
-                "messages": messages,
-                "tools": TOOLS,
-                "stream": False,
-                "options": {"num_ctx": NUM_CTX}
-            },
-            timeout=600
-        )
+        try:
+            response = requests.post(
+                OLLAMA_URL,
+                json={
+                    "model": MODEL,
+                    "messages": messages,
+                    "tools": TOOLS,
+                    "stream": False,
+                    "options": {"num_ctx": NUM_CTX}
+                },
+                timeout=600
+            )
 
-        response.raise_for_status()
+            response.raise_for_status()
 
-        message = response.json()["message"]
+            message = response.json()["message"]
+
+        except Exception:
+            # The turn failed: do not leave an unanswered user message to be
+            # replayed in every later prompt.
+            MEMORY.discard_message(user_msg_id)
+            raise
 
         tool_calls = message.get("tool_calls", [])
 
         if not tool_calls:
             answer = message.get("content", "")
-            reply_text = answer
-            # Replies that quote patient identifiers are not persisted verbatim.
-            if PATIENT_ID_RE.search(answer or ""):
-                reply_text = "[Reply referenced patient records; not stored in memory.]"
-            MEMORY.add_message(conv_id, "assistant", reply_text)
+            if used_patient_tool:
+                MEMORY.redact_message(user_msg_id)
+            # add_message withholds replies that contain patient/clinical identifiers.
+            MEMORY.add_message(
+                conv_id, "assistant", answer or "[no reply]",
+                sensitive=used_patient_tool
+            )
             return answer
 
         messages.append(message)
@@ -1406,6 +1454,8 @@ def ask_soma(question):
 
             name = function["name"]
             arguments = function.get("arguments", {})
+            if name in PATIENT_DATA_TOOLS:
+                used_patient_tool = True
 
             try:
                 result = run_tool(name, arguments)
@@ -1419,6 +1469,9 @@ def ask_soma(question):
                 "content": json.dumps(result)
             })
 
+    if used_patient_tool:
+        MEMORY.redact_message(user_msg_id)
+    MEMORY.add_message(conv_id, "assistant", "SOMA-1 could not complete the request.")
     return "SOMA-1 could not complete the request."
 
 
