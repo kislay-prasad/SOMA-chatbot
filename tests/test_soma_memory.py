@@ -105,6 +105,8 @@ class TestStorePersistence(unittest.TestCase):
         mid = m.list_memories()[0]["id"]
         self.assertTrue(m.forget_memory(mid))
         self.assertEqual(m.list_memories(), [])
+        # forgetting really erases the stored text, not just a status flag
+        self.assertNotIn("Kim", "\n".join(m._conn.iterdump()).replace("user_name", "").replace("My name is Kim.", ""))
 
     def test_database_failure_degrades_safely(self):
         blocker = Path(self.tmp.name) / "file"
@@ -525,6 +527,14 @@ class TestAgentIntegration(unittest.TestCase):
         self.assertNotIn("usepatienttool", text)
         self.assertNotIn("BRCA1", text)
         self.assertIn("withheld", text)
+
+    def test_patient_tool_turn_leaves_no_title_or_fact_derived_from_the_question(self):
+        self.run_soma(["usepatienttool show Jane Doe variants. I work on Jane's case"])
+        con = sqlite3.connect(self.db)
+        self.assertEqual([r[0] for r in con.execute("SELECT title FROM conversations")], ["(withheld)"])
+        self.assertEqual(con.execute("SELECT COUNT(*) FROM memories WHERE status='active'").fetchone()[0], 0)
+        dump = "\n".join(con.iterdump())
+        self.assertNotIn("Jane", dump)
 
     def test_failed_turn_leaves_no_orphan_and_next_turn_has_clean_history(self):
         dead = "http://127.0.0.1:9/api/chat"                      # nothing listens here

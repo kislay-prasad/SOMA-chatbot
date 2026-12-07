@@ -491,7 +491,16 @@ class SomaMemory:
             return False
 
         def op(c):
+            row = c.execute("SELECT conversation_id FROM messages WHERE id=?", (msg_id,)).fetchone()
             c.execute("UPDATE messages SET content=? WHERE id=?", (SENSITIVE_PLACEHOLDER, msg_id))
+            # Everything derived from this message at ingest time must go too.
+            c.execute("UPDATE memories SET status='deleted', value='[deleted]', updated_at=? "
+                      "WHERE source_message_id=?", (_now(), msg_id))
+            if row:
+                first = c.execute("SELECT MIN(id) FROM messages WHERE conversation_id=? AND role='user'",
+                                  (row["conversation_id"],)).fetchone()[0]
+                if first == msg_id:   # the title was taken from this message
+                    c.execute("UPDATE conversations SET title='(withheld)' WHERE id=?", (row["conversation_id"],))
             return True
         return self._write(op, False)
 
@@ -539,7 +548,7 @@ class SomaMemory:
     def forget_memory(self, memory_id):
         def op(c):
             cur = c.execute(
-                "UPDATE memories SET status='deleted', updated_at=? WHERE id=? AND status='active'",
+                "UPDATE memories SET status='deleted', value='[deleted]', updated_at=? WHERE id=? AND status='active'",
                 (_now(), memory_id),
             )
             return cur.rowcount > 0
