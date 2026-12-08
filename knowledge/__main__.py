@@ -1,6 +1,8 @@
 """CLI:  python -m knowledge <command>
 
   update [--topics FILE] [--limit N]   fetch new records (network) through the trust gate
+  backfill --query Q [--start 2018-01-01]   month-by-month PubMed history (resumable)
+  bulk FILE...  [--scope FILE]            load downloaded pubmed*.xml.gz baseline/update files
   stats                                counts by status
   queue                                list QUARANTINED documents awaiting human review
   approve ID --by NAME [--note TEXT]   human approval of a quarantined document
@@ -20,6 +22,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="knowledge")
     sub = ap.add_subparsers(dest="cmd", required=True)
     u = sub.add_parser("update"); u.add_argument("--topics"); u.add_argument("--limit", type=int, default=50)
+    b = sub.add_parser("backfill"); b.add_argument("--query", required=True); b.add_argument("--start", default="2018-01-01")
+    k = sub.add_parser("bulk"); k.add_argument("files", nargs="+"); k.add_argument("--scope")
     sub.add_parser("stats"); sub.add_parser("queue"); sub.add_parser("reindex")
     for n in ("approve", "reject"):
         p = sub.add_parser(n); p.add_argument("id", type=int); p.add_argument("--by", required=True)
@@ -29,6 +33,12 @@ def main(argv=None):
     eng = KnowledgeEngine()
     if a.cmd == "update":
         print(json.dumps(run_update(eng, load_topics(a.topics), limit=a.limit), indent=2))
+    elif a.cmd == "backfill":
+        from .backfill import backfill_pubmed
+        print(json.dumps(backfill_pubmed(eng, a.query, a.start), indent=2))
+    elif a.cmd == "bulk":
+        from .backfill import ingest_pubmed_files
+        print(json.dumps(ingest_pubmed_files(eng, a.files, a.scope), indent=2))
     elif a.cmd == "stats":
         print(json.dumps(eng.store.stats(), indent=2))
     elif a.cmd == "queue":

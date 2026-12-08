@@ -1,0 +1,6 @@
+{"_comment": "Keeps bulk loads small and on-topic. A PubMed abstract is loaded only if its title/abstract starts a word with one of these terms and it is from min_year onward. Edit freely.",
+ "min_year": 2018,
+ "include_any": ["brca", "tp53", "variant", "pathogenic", "genom", "exome", "sequencing", "mutation", "acmg",
+                 "clinvar", "gnomad", "hereditary", "cancer predisposition", "crispr", "gene therapy",
+                 "pharmacogen", "polygenic", "transcriptom", "proteom", "bioinformatic", "language model",
+                 "deep learning", "alphafold", "single-cell", "rare disease", "newborn screening"]}

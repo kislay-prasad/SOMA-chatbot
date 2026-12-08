@@ -10,9 +10,20 @@ def _text(el):
     return "".join(el.itertext()).strip() if el is not None else ""
 
 
+def parse_pubmed_stream(fileobj):
+    """Memory-flat parser for huge PubMed baseline/update files (gz handled by the caller)."""
+    for _, el in ET.iterparse(fileobj, events=("end",)):
+        if el.tag == "PubmedArticle":
+            yield from _articles(el)
+            el.clear()
+
+
 def parse_pubmed_xml(xml_text):
-    root = ET.fromstring(xml_text)
-    for art in root.iter("PubmedArticle"):
+    yield from _articles(ET.fromstring(xml_text))
+
+
+def _articles(root):
+    for art in ([root] if root.tag == "PubmedArticle" else root.iter("PubmedArticle")):
         pmid = _text(art.find(".//MedlineCitation/PMID"))
         title = _text(art.find(".//ArticleTitle"))
         parts = []
@@ -42,6 +53,19 @@ class PubMedConnector(Connector):
     def __init__(self, *a, api_key=None, email=None, **kw):
         super().__init__(*a, **kw)
         self.extra = {k: v for k, v in (("api_key", api_key), ("email", email), ("tool", "soma1")) if v}
+
+    def window_ids(self, query, start, end, retmax=9000):
+        """(total_count, ids) for records published in [start, end] (ISO dates)."""
+        params = {"db": "pubmed", "term": query, "retmode": "json", "retmax": retmax, "datetype": "pdat",
+                  "mindate": start.replace("-", "/"), "maxdate": end.replace("-", "/"), **self.extra}
+        r = self._get(BASE + "esearch.fcgi", params=params).json()["esearchresult"]
+        return int(r["count"]), r["idlist"]
+
+    def fetch_ids(self, ids):
+        for i in range(0, len(ids), 100):
+            xml = self._get(BASE + "efetch.fcgi", params={"db": "pubmed", "id": ",".join(ids[i:i + 100]),
+                                                          "retmode": "xml", **self.extra}).text
+            yield from parse_pubmed_xml(xml)
 
     def fetch(self, query, since=None, limit=50):
         params = {"db": "pubmed", "term": query, "retmode": "json", "retmax": limit,

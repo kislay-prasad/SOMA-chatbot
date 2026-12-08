@@ -93,6 +93,15 @@ Environment: `SOMA_KNOWLEDGE=0` disables it; `SOMA_KNOWLEDGE_DB`, `SOMA_EMBED_MO
 
 Not clinical validation: retrieved passages are reference material, not a diagnosis. Tests: `python -m unittest discover -s tests -v` (offline: fixtures + a fake Ollama).
 
+### Loading history (2018 to today)
+
+```powershell
+python -m knowledge backfill --query "BRCA1[Title/Abstract] OR variant classification[Title/Abstract]" --start 2018-01-01   # month by month, resumable
+python -m knowledge bulk C:\data\pubmed\pubmed26n*.xml.gz      # NCBI baseline/update files you downloaded; filtered by knowledge/scope.json
+```
+
+Both routes pass every record through the trust gate and checkpoint progress, so an interrupted run continues where it stopped. Size warning (rough estimates): all of PubMed from 2018 on is roughly 9 million abstracts; at 768-dimension vectors that is tens of GB on disk and more RAM than an exact in-memory search can use, and embedding it on CPU takes days. Keep `knowledge/scope.json` focused, and add an approximate-nearest-neighbour index before going past a few hundred thousand chunks.
+
 ## Model details
 
 - Base model: `gpt-oss:20b`
