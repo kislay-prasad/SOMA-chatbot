@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from pathlib import Path
 
@@ -48,6 +49,12 @@ def run_update(engine, topics, connectors=None, limit=50, today=None):
                 # A topic label may not downgrade a clinical-looking preprint to "ai" (gate bypass).
                 if t.get("domain") and not (d["source"] == "arxiv" and d["domain"] == "clinical"):
                     d["domain"] = t["domain"]
+            req = [w.lower() for w in t.get("require_any", [])]
+            if req:        # topic-level relevance filter: drop papers that never mention the topic terms
+                keep = [d for d in docs if any(re.search(r"\b" + re.escape(w), (d.get("title", "") + " " + d["text"]).lower())
+                                               for w in req)]
+                row["off_topic_skipped"] = len(docs) - len(keep)
+                docs = keep
             row.update(engine.ingest(docs))
             engine.store.set_watermark(src, query, today or conn.next_watermark(docs, since))
             row["ok"] = True

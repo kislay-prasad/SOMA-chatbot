@@ -66,6 +66,7 @@ def build_citations(hits):
             "url": h["url"], "year": h["year"], "tier": h["tier"], "tier_label": TIER_LABEL[h["tier"]],
             "fetched_at": h["fetched_at"], "release": meta.get("release"),
             "reviewed_by": h.get("reviewer"),
+            "design": [t for t in meta.get("pub_types", []) if isinstance(t, str)],
         })
     return cites
 
@@ -78,7 +79,8 @@ def format_context(hits, max_chars=6000):
     parts, used = [], 0
     for c, h in zip(cites, hits):
         label = f"[{c['n']}] ({c['source']}:{c['id']}, {c['tier_label']}"
-        label += f", {c['year']})" if c["year"] else ")"
+        design = ", ".join(c.get("design", [])[:2])
+        label += (f", {design}" if design else "") + (f", {c['year']})" if c["year"] else ")")
         piece = f"{label}\n{h['text']}"
         if used + len(piece) > max_chars and parts:
             break
