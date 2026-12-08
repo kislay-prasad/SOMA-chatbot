@@ -31,11 +31,13 @@ def _articles(root):
             label = ab.get("Label")
             parts.append(f"{label}: {_text(ab)}" if label else _text(ab))
         abstract = " ".join(p for p in parts if p)
-        year = None
+        years = []
         for path in (".//ArticleDate/Year", ".//JournalIssue/PubDate/Year", ".//PubDate/MedlineDate"):
             y = _text(art.find(path))[:4]
             if y.isdigit():
-                year = int(y); break
+                years.append(int(y))
+        # Latest of e-pub / issue year: a paper e-published in Dec 2017 and issued in Jan 2018 is a 2018 paper.
+        year = max(years) if years else None
         pubtypes = [_text(t) for t in art.findall(".//PublicationType")]
         corr = [c.get("RefType", "") for c in art.findall(".//CommentsCorrections")]
         mesh = [_text(m) for m in art.findall(".//MeshHeadingList/MeshHeading/DescriptorName")]

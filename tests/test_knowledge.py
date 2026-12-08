@@ -205,6 +205,11 @@ class TestConnectors(unittest.TestCase):
         self.assertTrue(docs[1]["meta"]["retracted"])
         self.assertEqual([trust.evaluate(d)[0] for d in docs], ["approved", "rejected"])
 
+    def test_epub_year_does_not_hide_a_current_issue(self):
+        x = PUBMED_XML.replace("<Journal><Title>Genet Med</Title>", "<ArticleDate><Year>2017</Year></ArticleDate><Journal><Title>Genet Med</Title>", 1)
+        x = x.replace("<Year>2022</Year>", "<Year>2018</Year>", 1)
+        self.assertEqual(list(parse_pubmed_xml(x))[0]["year"], 2018)
+
     def test_europepmc_and_arxiv_parse(self):
         d = list(parse_europepmc({"resultList": {"result": [
             {"pmid": "9", "source": "MED", "title": "T.", "abstractText": "A", "pubYear": "2023",
@@ -280,6 +285,13 @@ class TestUpdater(unittest.TestCase):
         rep = run_update(e, topics[:1], connectors={"pubmed": good})
         self.assertEqual(good.seen, [None, "2026-01-01"]); self.assertEqual(rep[0]["unchanged"], 1)
         self.assertEqual(e.store.stats()["documents"], 1)
+
+    def test_topic_label_cannot_bypass_preprint_gate(self):
+        e = engine()
+        clin = {"source": "arxiv", "external_id": "2401.9", "title": "Variant pathogenic in patients",
+                "text": "Pathogenic variant in patients with cancer.", "year": 2024, "url": "u", "domain": "clinical", "meta": {}}
+        run_update(e, [{"source": "arxiv", "query": "q", "domain": "ai"}], connectors={"arxiv": self.Conn([clin])})
+        self.assertEqual(e.store.stats()["by_status"], {"quarantined": 1})
 
     def test_policy_blocks_source(self):
         e = engine(policy=trust.Policy(allowed_sources={"pubmed"}))

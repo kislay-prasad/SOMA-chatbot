@@ -45,7 +45,8 @@ def run_update(engine, topics, connectors=None, limit=50, today=None):
             docs = list(conn.fetch(query, since=since, limit=t.get("limit", limit)))
             for d in docs:
                 d.setdefault("domain", t.get("domain", "general"))
-                if t.get("domain"):
+                # A topic label may not downgrade a clinical-looking preprint to "ai" (gate bypass).
+                if t.get("domain") and not (d["source"] == "arxiv" and d["domain"] == "clinical"):
                     d["domain"] = t["domain"]
             row.update(engine.ingest(docs))
             engine.store.set_watermark(src, query, today or conn.next_watermark(docs, since))
