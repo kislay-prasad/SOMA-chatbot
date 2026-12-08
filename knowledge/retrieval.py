@@ -18,6 +18,24 @@ def query_terms(q):
     return [w.lower() for w in _WORD.findall(q or "") if w.lower() not in _STOP and len(w) > 1][:12]
 
 
+_GENE = re.compile(r"\b[A-Z][A-Z0-9]{1,6}\d?[A-Z]?\d*\b")
+_NOT_GENE = {"DNA", "RNA", "ACMG", "AMP", "PCR", "NGS", "WGS", "WES", "GWAS", "SNP", "USA", "AI", "LLM", "MRI", "CT", "ECG", "HIV", "HPV"}
+
+
+def anchors(question):
+    """Gene-like tokens in the question (BRCA1, TP53, CYP2D6...). A passage that never mentions
+    them cannot answer a question about them."""
+    return [g.lower() for g in _GENE.findall(question or "") if g not in _NOT_GENE and any(c.isdigit() for c in g)]
+
+
+def relevant(text, question, terms, anchor_terms):
+    low = text.lower()
+    if anchor_terms:
+        return any(re.search(r"\b" + re.escape(a), low) for a in anchor_terms)
+    hit = sum(1 for t in set(terms) if re.search(r"\b" + re.escape(t), low))
+    return hit >= min(2, len(set(terms)))
+
+
 def rrf(rank_lists, k=60):
     score = {}
     for lst in rank_lists:
@@ -42,10 +60,13 @@ def retrieve(store, embedder, question, top_k=5, min_vec_score=0.15, source_filt
     # Relevance floor: a chunk must be supported by vectors or by >=1 keyword hit.
     rows = store.chunks_with_docs(fused)
     out, seen_docs = [], set()
+    anc = anchors(question)
     for cid in fused:
         r = rows.get(cid)
         if not r or (source_filter and r["source"] not in source_filter):
             continue
+        if not relevant(r["text"] + " " + r["title"], question, terms, anc):
+            continue                      # off-topic passage: better no context than wrong context
         key = r["id"]                       # one chunk per document: diverse sources
         if key in seen_docs:
             continue

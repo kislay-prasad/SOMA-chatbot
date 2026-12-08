@@ -62,3 +62,22 @@ class TestGuards(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRelevanceFloor(unittest.TestCase):
+    def test_gene_question_never_gets_passages_that_do_not_mention_the_gene(self):
+        e = KnowledgeEngine(":memory:", embedder=HashEmbedder())
+        a = doc("pubmed", "1", "Depression screening with machine learning in population cohorts and cancer risk.", doi="a")
+        b = doc("pubmed", "2", "TP53 mutations were associated with worse survival.", doi="b")
+        a["title"], b["title"] = "Depression screening", "TP53 and survival"
+        e.ingest([a, b])
+        self.assertEqual(e.search("What do BRCA1 pathogenic variants mean for cancer risk?")["citations"], [])
+        r = e.search("Is a TP53 mutation linked to worse survival?")
+        self.assertEqual([c["id"] for c in r["citations"]], ["2"])
+
+    def test_non_gene_question_needs_two_term_matches(self):
+        e = KnowledgeEngine(":memory:", embedder=HashEmbedder())
+        a, c = doc("pubmed", "1", "Gut microbiome and disease in cohorts.", doi="a"), doc("pubmed", "3", "Unrelated knitting.", doi="c")
+        a["title"], c["title"] = "Microbiome", "Knitting"
+        e.ingest([a, c])
+        self.assertEqual([c["id"] for c in e.search("What is the role of the gut microbiome in disease?")["citations"]], ["1"])
