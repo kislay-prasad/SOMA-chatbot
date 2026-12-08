@@ -61,6 +61,47 @@ Repository-inspection questions are answered in their existing isolated, evidenc
 
 Tests: `python -m unittest discover -s tests -v`. The end-to-end tests use a local stand-in for Ollama, so they verify what SOMA sends to the model, not GPT-OSS behaviour. Manual check with the real model: say "My name is Kim." and "Our project is called GEPER.", exit, restart, then ask "What is my name?" and "What is our project called?".
 
+## Knowledge Engine (local RAG)
+
+SOMA answers from a local, growing knowledge base so it can use information newer than GPT-OSS 20B's training data, with no mandatory live web search and no retraining.
+
+```
+connectors (PubMed, Europe PMC, arXiv, ClinVar snapshot, Ensembl, gnomAD)
+   -> trust gate (allow-list, retraction check, tiering, quarantine)
+   -> chunking -> embeddings (Ollama nomic-embed-text; hash fallback)
+   -> data/knowledge.sqlite (documents, chunks, FTS5, vectors, watermarks, audit)
+ask_soma() -> hybrid retrieval (vectors + BM25, rank fusion) -> KNOWLEDGE CONTEXT -> Ollama
+           -> answer + "Sources:" list built from stored metadata (only [n] the answer cites)
+```
+
+Setup: `ollama pull nomic-embed-text` (otherwise a keyword-strength hash embedder is used and a note is shown by `stats`). Edit `knowledge/topics.json` to choose what to track, then:
+
+```powershell
+python -m knowledge update          # the only step that uses the network; run daily via Task Scheduler
+python -m knowledge stats
+python -m knowledge queue           # records waiting for human approval
+python -m knowledge approve 12 --by "Dr Name" --note "checked against guideline"
+python -m knowledge search "BRCA1 pathogenic variants"
+python -m knowledge reindex         # after changing SOMA_EMBED_MODEL
+```
+
+Environment: `SOMA_KNOWLEDGE=0` disables it; `SOMA_KNOWLEDGE_DB`, `SOMA_EMBED_MODEL`, `SOMA_EMBED_BACKEND=hash`, `SOMA_KNOWLEDGE_POLICY` (JSON policy file: `allowed_sources`, `min_year`, `blocked_ids`, `require_review_for_tiers`).
+
+**Verification before anything becomes retrievable.** Only `approved` records are searchable. No software can certify that a statement is accepted by every hospital, so the gate is conservative and auditable instead: allow-listed sources only; retracted/withdrawn rejected; preprints never auto-approved on clinical topics and always labelled "not peer reviewed"; ClinVar needs assertion criteria, no conflict and expert-panel/guideline/multi-submitter review; case reports, weak ClinVar statuses and incomplete records are quarantined for a *named* human reviewer; every decision is written to an audit table. Each hospital should tighten the policy file and review the queue before relying on it.
+
+**Privacy.** Patient-routed turns never retrieve. Questions containing patient/clinical identifiers (the same filter as memory) are not embedded or searched, and the knowledge store is never written from chat. The knowledge DB holds public literature only and is git-ignored.
+
+Not clinical validation: retrieved passages are reference material, not a diagnosis. Tests: `python -m unittest discover -s tests -v` (offline: fixtures + a fake Ollama).
+
+### Loading history (2018 to today)
+
+```powershell
+python -m knowledge backfill --query "BRCA1[Title/Abstract] OR variant classification[Title/Abstract]" --start 2018-01-01   # month by month, resumable
+python -m knowledge bulk C:\data\pubmed\pubmed26n*.xml.gz      # NCBI baseline/update files you downloaded; filtered by knowledge/scope.json
+```
+
+Both routes pass every record through the trust gate and checkpoint progress, so an interrupted run continues where it stopped. Size warning (rough estimates): all of PubMed from 2018 on is roughly 9 million abstracts; at 768-dimension vectors that is tens of GB on disk and more RAM than an exact in-memory search can use, and embedding it on CPU takes days. Keep `knowledge/scope.json` focused, and add an approximate-nearest-neighbour index before going past a few hundred thousand chunks.
+
 ## Model details
 
 - Base model: `gpt-oss:20b`
