@@ -38,10 +38,12 @@ def _articles(root):
                 year = int(y); break
         pubtypes = [_text(t) for t in art.findall(".//PublicationType")]
         corr = [c.get("RefType", "") for c in art.findall(".//CommentsCorrections")]
+        mesh = [_text(m) for m in art.findall(".//MeshHeadingList/MeshHeading/DescriptorName")]
         yield {
             "source": "pubmed", "external_id": pmid, "title": title, "text": abstract,
             "url": f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/", "year": year, "domain": "clinical",
             "meta": {"journal": _text(art.find(".//Journal/Title")), "pub_types": pubtypes,
+                     "mesh": mesh[:30], "human_subjects": "Humans" in mesh,
                      "retracted": any(c in ("RetractionIn",) for c in corr),
                      "doi": _text(art.find(".//ArticleId[@IdType='doi']"))},
         }

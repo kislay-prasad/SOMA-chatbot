@@ -26,7 +26,7 @@ class Connector:
             if wait > 0:
                 self._sleep(wait)
             self._last = time.time()
-            r = self.http.get(url, headers=self.headers, timeout=30, **kw)
+            r = self.http.get(url, headers=self.headers, timeout=60, **kw)
             if r.status_code in (429, 500, 502, 503) and attempt < retries - 1:
                 self._sleep(2 ** attempt)
                 continue

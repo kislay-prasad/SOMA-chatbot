@@ -178,7 +178,7 @@ PUBMED_XML = """<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>111</PMI
 <Journal><Title>Genet Med</Title><JournalIssue><PubDate><Year>2022</Year></PubDate></JournalIssue></Journal>
 <ArticleTitle>ACMG update</ArticleTitle><Abstract><AbstractText Label="BACKGROUND">Variants need classification.</AbstractText>
 <AbstractText>Use ACMG criteria.</AbstractText></Abstract><PublicationTypeList><PublicationType>Practice Guideline</PublicationType>
-</PublicationTypeList></Article></MedlineCitation><PubmedData><ArticleIdList><ArticleId IdType="doi">10.1/x</ArticleId></ArticleIdList></PubmedData></PubmedArticle>
+</PublicationTypeList></Article><MeshHeadingList><MeshHeading><DescriptorName>Humans</DescriptorName></MeshHeading></MeshHeadingList></MedlineCitation><PubmedData><ArticleIdList><ArticleId IdType="doi">10.1/x</ArticleId></ArticleIdList></PubmedData></PubmedArticle>
 <PubmedArticle><MedlineCitation><PMID>222</PMID><CommentsCorrectionsList><CommentsCorrections RefType="RetractionIn"/></CommentsCorrectionsList>
 <Article><Journal><Title>J</Title><JournalIssue><PubDate><Year>2020</Year></PubDate></JournalIssue></Journal><ArticleTitle>Bad</ArticleTitle>
 <Abstract><AbstractText>x</AbstractText></Abstract></Article></MedlineCitation></PubmedArticle></PubmedArticleSet>"""
@@ -201,6 +201,7 @@ class TestConnectors(unittest.TestCase):
         docs = list(parse_pubmed_xml(PUBMED_XML))
         self.assertEqual(docs[0]["external_id"], "111"); self.assertEqual(docs[0]["year"], 2022)
         self.assertIn("BACKGROUND: Variants", docs[0]["text"]); self.assertEqual(docs[0]["meta"]["doi"], "10.1/x")
+        self.assertTrue(docs[0]["meta"]["human_subjects"]); self.assertFalse(docs[1]["meta"]["human_subjects"])
         self.assertTrue(docs[1]["meta"]["retracted"])
         self.assertEqual([trust.evaluate(d)[0] for d in docs], ["approved", "rejected"])
 
