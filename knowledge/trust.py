@@ -105,6 +105,8 @@ def evaluate(doc, policy=None):
         return QUARANTINED, f"ClinVar review status too weak: '{status or 'unknown'}'"
 
     if src in ("pubmed", "europepmc"):
+        if meta.get("has_correction"):
+            return QUARANTINED, "paper has a published erratum/correction or expression of concern"
         if not (doc.get("title") and (meta.get("journal") or src == "europepmc")):
             return QUARANTINED, "incomplete bibliographic record"
         if meta.get("source_flag") in ("PPR",):  # Europe PMC preprint flag

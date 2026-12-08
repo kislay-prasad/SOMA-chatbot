@@ -45,6 +45,7 @@ def _articles(root):
             "source": "pubmed", "external_id": pmid, "title": title, "text": abstract,
             "url": f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/", "year": year, "domain": "clinical",
             "meta": {"journal": _text(art.find(".//Journal/Title")), "pub_types": pubtypes,
+                     "has_correction": any(c in ("ErratumIn", "CorrectionIn", "ExpressionOfConcernIn") for c in corr),
                      "mesh": mesh[:30], "human_subjects": "Humans" in mesh,
                      "retracted": any(c in ("RetractionIn",) for c in corr),
                      "doi": _text(art.find(".//ArticleId[@IdType='doi']"))},

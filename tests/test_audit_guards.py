@@ -43,6 +43,17 @@ class TestGuards(unittest.TestCase):
         ctx = e.search("BRCA1 variant risk association")["context"]
         self.assertIn("Meta-Analysis", ctx); self.assertIn("2019", ctx); self.assertIn("2025", ctx)
 
+    def test_paper_with_erratum_is_held(self):
+        from knowledge import trust
+        d = doc("pubmed", "9", "BRCA1 study."); d["meta"]["has_correction"] = True
+        self.assertEqual(trust.evaluate(d)[0], "quarantined")
+        from knowledge.connectors.pubmed import parse_pubmed_xml
+        x = ("<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>5</PMID><CommentsCorrectionsList>"
+             "<CommentsCorrections RefType=\"ErratumIn\"/></CommentsCorrectionsList><Article><Journal><Title>J</Title>"
+             "<JournalIssue><PubDate><Year>2024</Year></PubDate></JournalIssue></Journal><ArticleTitle>T</ArticleTitle>"
+             "<Abstract><AbstractText>a</AbstractText></Abstract></Article></MedlineCitation></PubmedArticle></PubmedArticleSet>")
+        self.assertTrue(list(parse_pubmed_xml(x))[0]["meta"]["has_correction"])
+
     def test_prompt_has_conflict_rule(self):
         import os; os.environ.setdefault("SOMA_MEMORY_DB", "/tmp/x_mem.sqlite")
         import soma_agent
