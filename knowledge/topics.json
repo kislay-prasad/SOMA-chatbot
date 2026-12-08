@@ -1,0 +1,14 @@
+{"_comment": "Edit to choose what SOMA keeps up to date. 'domain' labels the topic (clinical|genomic|ai|general). Only sources allowed by the policy are fetched.",
+ "topics": [
+  {"source": "pubmed", "query": "BRCA1[Title/Abstract] AND (guideline[pt] OR review[pt]) AND 2018:3000[dp]", "domain": "clinical"},
+  {"source": "pubmed", "query": "ACMG AMP variant classification[Title/Abstract] AND 2018:3000[dp]", "domain": "clinical"},
+  {"source": "europepmc", "query": "\"variant interpretation\" AND PUB_YEAR:[2018 TO 3000]", "domain": "clinical"},
+  {"source": "arxiv", "query": "all:\"large language model\" AND cat:cs.CL", "domain": "ai"},
+  {"source": "arxiv", "query": "all:\"protein language model\" AND cat:q-bio.GN", "domain": "ai"},
+  {"source": "ensembl", "query": "BRCA1", "domain": "genomic"},
+  {"source": "ensembl", "query": "TP53", "domain": "genomic"},
+  {"source": "gnomad", "query": "BRCA1", "domain": "genomic"},
+  {"source": "gnomad", "query": "TP53", "domain": "genomic"},
+  {"source": "clinvar", "query": "BRCA1", "domain": "genomic"},
+  {"source": "clinvar", "query": "TP53", "domain": "genomic"}
+ ]}
